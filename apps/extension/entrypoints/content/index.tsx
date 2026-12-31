@@ -2,6 +2,7 @@
 import 'preact/compat';
 import { App } from '../../components/App';
 import { shootViewport } from '../../lib/capture';
+import { editableTarget } from '../../lib/dom';
 import { createDraftStore } from '../../lib/drafts';
 import { initHost } from '../../lib/host';
 import { localIdentity } from '../../lib/identity-store';
@@ -55,8 +56,21 @@ export default defineContentScript({
       // an edge case.
       anchor: 'html',
       append: 'last',
-      onMount(container) {
-        unmount = bindReviewPages(() => mountOverlay({ container, app: <App /> }));
+      onMount(container, _shadow, host) {
+        // react-focus-lock checks the document for allowed regions. An attribute
+        // inside the shadow root is invisible to a drawer's focus manager.
+        host.setAttribute('data-no-focus-lock', 'true');
+        // Let fields handle their own keys before the page and toolbar see them.
+        const onKeyDown = (event: KeyboardEvent) => {
+          if (editableTarget(event)) event.stopPropagation();
+        };
+        container.addEventListener('keydown', onKeyDown);
+        const stop = bindReviewPages(() => mountOverlay({ container, app: <App /> }));
+        unmount = () => {
+          container.removeEventListener('keydown', onKeyDown);
+          host.removeAttribute('data-no-focus-lock');
+          stop();
+        };
         return container;
       },
       onRemove() {

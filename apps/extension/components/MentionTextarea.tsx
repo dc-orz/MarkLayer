@@ -190,6 +190,11 @@ export function MentionTextarea({ taRef, onMentionsChange, onKeyDown, onInput, o
           onInput?.(e);
         }}
         onKeyDown={(e) => {
+          // Enter/Escape can confirm or cancel an IME candidate.
+          if (e.isComposing || e.keyCode === 229) {
+            e.stopPropagation();
+            return;
+          }
           if (open) {
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault();

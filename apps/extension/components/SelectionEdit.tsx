@@ -90,6 +90,11 @@ export function SelectionEdit({ text, suggestion, onChange, onSubmit }: Props) {
             rows={1}
             onInput={(e) => onChange(e.currentTarget.value)}
             onKeyDown={(e) => {
+              // Enter/Escape can confirm or cancel an IME candidate.
+              if (e.isComposing || e.keyCode === 229) {
+                e.stopPropagation();
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 onSubmit();

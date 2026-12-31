@@ -1,6 +1,9 @@
 import type { RefObject } from 'preact';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { tinykeys } from 'tinykeys';
+import { editableTarget } from './dom';
+import { markersVisible } from './prefs';
+import { visible } from './ui-state';
 
 /**
  * Keep a floating panel inside the viewport as its own height changes.
@@ -92,11 +95,11 @@ export function useSelectionDismiss({
   // Only a popover the user asked for takes the caret. Opened off a bare
   // highlight, focusing would collapse the selection and swallow the Cmd+C of
   // someone who was only copying a line.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!auto) focusRef.current?.focus();
   }, [auto, focusRef]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!auto) return;
     engaged.current = false;
     const target = doc ?? document;
@@ -115,6 +118,20 @@ export function useSelectionDismiss({
     const view = target.defaultView;
     const wins = view && view !== window ? [window, view] : [window];
 
+    // Keep the original selection available for Copy. The first printable key
+    // moves the caret before the browser dispatches text input, including IME.
+    const startTyping = (e: KeyboardEvent) => {
+      if (engaged.current || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key.length !== 1 && e.key !== 'Process' && e.key !== 'Dead') return;
+      if (!visible.peek() || !markersVisible.peek() || editableTarget(e)) return;
+      if (target.getSelection()?.isCollapsed !== false) return;
+      const field = focusRef.current;
+      if (!field) return;
+      field.focus({ preventScroll: true });
+      if (field.matches(':focus')) e.stopPropagation();
+    };
+    const inOverlay = focusRef.current?.getRootNode() instanceof ShadowRoot;
+    if (inOverlay) window.addEventListener('keydown', startTyping, true);
     target.addEventListener('selectionchange', onSelectionChange);
     const unbind = wins.map((w) =>
       tinykeys(w, {
@@ -125,10 +142,11 @@ export function useSelectionDismiss({
       }),
     );
     return () => {
+      if (inOverlay) window.removeEventListener('keydown', startTyping, true);
       target.removeEventListener('selectionchange', onSelectionChange);
       for (const off of unbind) off();
     };
-  }, [auto, doc]);
+  }, [auto, doc, focusRef]);
 
   return {
     /**
