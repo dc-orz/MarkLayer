@@ -74,11 +74,11 @@ export function openDrafts(create: HostCapabilities['drafts']) {
 }
 
 let restoring = false;
-export async function restoreDraft() {
+export async function restoreDraft(resume = false) {
   const current = drafts;
   restoring = true;
   try {
-    await current?.restore();
+    await current?.restore(resume);
   } finally {
     if (current === drafts) restoring = false;
   }
@@ -104,7 +104,7 @@ export function attachPageOps(state?: ReturnType<typeof detachPageOps>) {
     peerMarks = state.peerMarks;
     committedAt = state.committedAt;
   }
-  if (!state || (state.restoring && !state.ops.length)) void restoreDraft();
+  if (!state || state.restoring) void restoreDraft(Boolean(state));
 }
 
 export const operations = signal<DrawOp[]>([]);

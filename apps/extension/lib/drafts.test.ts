@@ -47,6 +47,9 @@ const harness = ({ initial = [] as DrawOp[], debounceMs = 5 } = {}) => {
   return {
     store,
     notices,
+    replace(next: DrawOp[]) {
+      ops = next;
+    },
     get ops() {
       return ops;
     },
@@ -78,6 +81,54 @@ describe('createDraftStore', () => {
     expect(h.notices).toEqual([]);
   });
 
+  test('a stroke made during restore stays after earlier ink, including after a flush and reload', async () => {
+    const ink: DrawOp = {
+      id: 'ink',
+      tool: 'pen',
+      color: '#000',
+      lineWidth: 2,
+      compositeOperation: 'source-over',
+      points: [
+        { x: 4, y: 8 },
+        { x: 5, y: 10 },
+      ],
+    };
+    const eraser: DrawOp = { ...ink, id: 'erase', tool: 'eraser', compositeOperation: 'destination-out' };
+    db.set('ml-draft-test', [ink]);
+    const h = harness();
+    const loading = h.store.restore();
+    h.replace([eraser]);
+    h.store.scheduleSave();
+    h.store.flush();
+    await loading;
+    expect(h.ops).toEqual([ink, eraser]);
+    const reloaded = harness();
+    await reloaded.store.restore();
+    expect(reloaded.ops).toEqual([ink, eraser]);
+  });
+
+  test('returning during restore keeps the live copy of an overlapping op and restores the missing ones', async () => {
+    db.set('ml-draft-test', [op('first'), op('edited'), op('last')]);
+    const live = { ...op('edited'), color: '#fff' };
+    const h = harness({ initial: [live] });
+    await h.store.restore(true);
+    expect(h.ops).toEqual([op('first'), live, op('last')]);
+  });
+
+  test('clear cancels a flush still waiting on the initial read', async () => {
+    db.set('ml-draft-test', [op('first')]);
+    const h = harness();
+    const loading = h.store.restore();
+    h.replace([op('second')]);
+    h.store.scheduleSave();
+    h.store.flush();
+    h.replace([]);
+    h.store.clear();
+    await loading;
+    expect(h.ops).toEqual([]);
+    expect(db.has('ml-draft-test')).toBe(false);
+  });
+
   test('says nothing when there is no draft, or an empty one', async () => {
     const h = harness();
     await h.store.restore();
@@ -97,6 +148,7 @@ describe('createDraftStore', () => {
     const h = harness();
     await h.store.restore();
     expect(h.ops).toEqual([]);
+    expect(h.notices).toEqual(['Local drafts unavailable. Save your work before reloading.']);
   });
 
   test('coalesces a burst of saves into one write of the latest ops', async () => {
