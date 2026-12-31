@@ -14,7 +14,7 @@ import { Icon, type IconName } from '../lib/icons';
 import { inspectorStack } from '../lib/inspector-stack';
 import { HISTORY_KEYS } from '../lib/keymap';
 import { prefersReducedMotion } from '../lib/media';
-import { clearAll, copyOpenAnnotations, openAnnotationTotal, operations, redo, undo } from '../lib/ops';
+import { clearAll, copyableTotal, copyOpenAnnotations, operations, redo, undo } from '../lib/ops';
 import { capturePointer, pointerSampler } from '../lib/pointer';
 import { portalContainer } from '../lib/portal';
 import { color, colorName, toggleToolbarMinimized, toolbarMinimized } from '../lib/prefs';
@@ -826,7 +826,7 @@ function ExpandedToolbar({ onMinimize, drag }: { onMinimize: () => void; drag: D
       {(operations.value.length > 0 || inspectorStack.value.length > 0) && (
         <>
           <BaseToolbar.Separator className={geist.sep} />
-          {openAnnotationTotal.value > 0 && (
+          {copyableTotal.value > 0 && (
             <Ctl
               icon="copy"
               onClick={() => copyOpenAnnotations({ ops: operations.value, url: location.href })}

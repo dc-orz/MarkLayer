@@ -1,4 +1,4 @@
-import { buildAnnotationsPrompt, openAnnotationCount } from '@marklayer/agent-tools/prompt';
+import { openAnnotationCount } from '@marklayer/agent-tools/prompt';
 import {
   applyOpPatch,
   type CaptureViewport,
@@ -26,6 +26,7 @@ import { type HostCapabilities, host } from './host-config';
 import { localUser, signedBy } from './identity';
 import { pageUrl } from './page-url';
 import { color, lineWidth } from './prefs';
+import { buildReviewPrompt, isDrawing } from './review-export';
 import { admitWrite } from './session-rights';
 import { copyText, toast } from './toasts';
 import { activeTool } from './tool-state';
@@ -166,17 +167,17 @@ export function applyChange(change: OpChange, { origin }: { origin: 'local' | 'r
   return true;
 }
 
-/** Open annotations a copy-for-AI would carry; the toolbar and panel disable their button at zero. */
+/** Discussion count stays independent of canvas marks. */
 export const openAnnotationTotal = computed(() => openAnnotationCount(operations.value));
+export const copyableTotal = computed(() => openAnnotationTotal.value + operations.value.filter(isDrawing).length);
 
 export function copyOpenAnnotations({ ops, url }: { ops: DrawOp[]; url?: string }) {
-  const prompt = buildAnnotationsPrompt({ url, ops, apiBase: host.origin });
+  const prompt = buildReviewPrompt({ url, ops, apiBase: host.origin });
   if (!prompt) {
-    toast('No open annotations to copy');
+    toast('No open annotations or drawings to copy');
     return;
   }
-  const n = openAnnotationCount(ops);
-  copyText(prompt, `Copied ${n} annotation${n === 1 ? '' : 's'} for AI!`);
+  copyText(prompt, 'Copied review for AI!');
 }
 
 // Single-pass partition of operations into comments, selections, areas, inspects, root comments, and reply map
