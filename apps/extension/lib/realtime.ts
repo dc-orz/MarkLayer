@@ -1,4 +1,4 @@
-import { parseOps } from '@marklayer/types/ops';
+import { applyOpPatch, type DrawOp, parseOps } from '@marklayer/types/ops';
 import {
   clientMsgSchema,
   ROOM_ERROR_READ_ONLY,
@@ -18,7 +18,7 @@ import { FALLBACK_PEER_COLOR, localUser, onProfileChange } from './identity';
 import { mergeOps } from './mergeOps';
 import { applyChange, onChange, operations } from './ops';
 import { clearDeparture, connectionStatus, noteDeparture, onCursorMove, peers } from './presence';
-import { isJoinedRoom } from './room-id';
+import { activeRoomId, isJoinedRoom, type RoomBuffer } from './room-id';
 import { canEditFromRoom, forcedReadonly } from './session-rights';
 import { toast } from './toasts';
 import type { Peer } from './types';
@@ -141,21 +141,54 @@ export interface ConnectRoomOptions {
   /** Absolute http(s) origin the WebSocket and REST fallback are built against, e.g. `https://marklayer.app`. */
   origin: string;
   hooks?: ConnectRoomHooks;
+  /** The extension keeps this with a parked page. Other hosts own their own page lifecycle. */
+  buffer?: RoomBuffer;
+}
+
+function queuedMessage(frame: string) {
+  try {
+    return clientMsgSchema.safeParse(JSON.parse(frame)).data;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Missing published marks were deleted elsewhere. Keep private drafts and replay the
+ * local queue on top of the fresh snapshot: the server doesn't echo undo or clear. */
+function resumeOps({ buffer, remote }: { buffer: RoomBuffer; remote: DrawOp[] }): DrawOp[] {
+  const local = operations.peek().filter((op) => !buffer.known.has(op.id));
+  buffer.known = new Set(remote.map((op) => op.id));
+  const merged = mergeOps({ local, remote });
+  if (!buffer.pending.length) return merged;
+  const byId = new Map(merged.map((op) => [op.id, op]));
+  for (const frame of buffer.pending) {
+    const msg = queuedMessage(frame);
+    if (msg?.type === 'clear') byId.clear();
+    else if (msg?.type === 'undo') byId.delete(msg.opId);
+    else if (msg?.type === 'op' && !byId.has(msg.op.id)) byId.set(msg.op.id, msg.op);
+    else if (msg?.type === 'update_op') {
+      const op = byId.get(msg.opId);
+      const patched = op && applyOpPatch({ op, patch: msg.patch });
+      if (patched) byId.set(msg.opId, patched);
+    }
+  }
+  return [...byId.values()];
 }
 
 /** Opens the realtime WebSocket for one room and wires every signal that drives it.
  * Returns a teardown that undoes all of it; call it exactly once. */
-export function connectRoom({ roomId, origin, hooks = {} }: ConnectRoomOptions): () => void {
+export function connectRoom({ roomId, origin, hooks = {}, buffer }: ConnectRoomOptions): () => void {
   if (!roomId) return () => {};
 
   let destroyed = false;
   /** The room was deleted or expired. Nothing may be sent again: a write to a strong id would bring it back. */
   let gone = false;
-  let initReceived = false;
+  let initReceived = buffer?.initialized ?? false;
+  let awaitingInit = false;
 
   let ws: WebSocket | null = null;
   let retries = 0;
-  const pending: string[] = [];
+  const pending = buffer?.pending ?? [];
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let drainTimer: ReturnType<typeof setTimeout> | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -182,16 +215,24 @@ export function connectRoom({ roomId, origin, hooks = {} }: ConnectRoomOptions):
     connected.value = false;
   }
 
+  function sendFrame({ socket, frame }: { socket: WebSocket; frame: string }) {
+    socket.send(frame);
+    if (!buffer) return;
+    // A new op is broadcast only to peers, so the sender will never receive its own id.
+    const msg = queuedMessage(frame);
+    if (msg?.type === 'op') buffer.known.add(msg.op.id);
+  }
+
   // The room closes a socket past its burst budget, and an offline guide drag alone
   // can queue more, so a long queue goes out in paced slices.
   function drain({ socket }: { socket: WebSocket }) {
     // A direct call (flushQueue on hide) must not fork a second timer chain alongside the pending one.
     if (drainTimer) clearTimeout(drainTimer);
     drainTimer = null;
-    if (socket.readyState !== WebSocket.OPEN) return;
+    if (socket.readyState !== WebSocket.OPEN || awaitingInit) return;
     const count = Math.min(pending.length, Math.floor(drainTokens));
     drainTokens -= count;
-    for (const msg of pending.splice(0, count)) socket.send(msg);
+    for (const frame of pending.splice(0, count)) sendFrame({ socket, frame });
     if (pending.length > 0) {
       drainTimer = setTimeout(() => {
         drainTokens = Math.min(DRAIN_BURST, drainTokens + DRAIN_SLICE);
@@ -207,21 +248,40 @@ export function connectRoom({ roomId, origin, hooks = {} }: ConnectRoomOptions):
   /** Browsers refuse a keepalive body past 64 KiB outright, so a larger one goes as a plain POST. */
   const KEEPALIVE_MAX_BYTES = 60_000;
 
-  function postOps({ ops, leaving }: { ops: unknown[]; leaving: boolean }) {
+  async function postOps({ ops, leaving }: { ops: DrawOp[]; leaving: boolean }) {
     const body = JSON.stringify(ops);
     const keepalive = leaving && new TextEncoder().encode(body).length < KEEPALIVE_MAX_BYTES;
-    return fetch(`${origin}/api/${roomId}`, {
+    const queued = buffer && pending.slice();
+    const res = await fetch(`${origin}/api/${roomId}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body,
       keepalive,
     }).catch(() => null);
+    // An acknowledged addition may be deleted before we return. Don't replay it
+    // unless an earlier socket-only deletion would also erase the REST save.
+    if (res?.ok && buffer && queued?.every((frame, i) => frame === pending[i])) {
+      const saved = new Set(ops.map((op) => op.id));
+      const remaining = queued.filter((frame) => {
+        const msg = queuedMessage(frame);
+        if (msg?.type === 'clear') saved.clear();
+        if (msg?.type === 'undo') saved.delete(msg.opId);
+        if (msg?.type !== 'op' || !saved.has(msg.op.id)) return true;
+        buffer.known.add(msg.op.id);
+        return false;
+      });
+      pending.splice(0, queued.length, ...remaining);
+    }
+    return res;
   }
 
   async function saveNow({ leaving }: { leaving: boolean }) {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = null;
-    const res = await postOps({ ops: operations.value, leaving });
+    // A resumed owner's local copy can also contain marks deleted while away.
+    const ops = buffer ? queuedLiveOps(pending) : operations.value;
+    if (buffer && !ops.length) return;
+    const res = await postOps({ ops, leaving });
     if (!res?.ok && !destroyed && !connected.peek()) connectionStatus.value = 'disconnected';
   }
 
@@ -233,16 +293,12 @@ export function connectRoom({ roomId, origin, hooks = {} }: ConnectRoomOptions):
 
   /** The queued ops still live locally: a bare-array REST save adds but never removes, so an undone op must not ride back in. */
   function queuedLiveOps(messages: string[]) {
-    const live = new Set(operations.peek().map((o) => o.id));
+    const live = new Map(operations.peek().map((o) => [o.id, o]));
     return messages.flatMap((msg) => {
-      let raw: unknown;
-      try {
-        raw = JSON.parse(msg);
-      } catch {
-        return [];
-      }
-      const parsed = clientMsgSchema.safeParse(raw);
-      return parsed.success && parsed.data.type === 'op' && live.has(parsed.data.op.id) ? [parsed.data.op] : [];
+      const parsed = queuedMessage(msg);
+      if (parsed?.type !== 'op') return [];
+      const current = live.get(parsed.op.id);
+      return current ? [buffer ? current : parsed.op] : [];
     });
   }
 
@@ -256,14 +312,13 @@ export function connectRoom({ roomId, origin, hooks = {} }: ConnectRoomOptions):
     if (ws?.readyState === WebSocket.OPEN) {
       drain({ socket: ws });
       if (leaving && pending.length > 0) {
-        // Post without consuming: the room no-ops a resent op id, so the queued frames
-        // (update_op/undo/clear travel only over the socket) stay for a bfcache restore.
+        // update_op/undo/clear travel only over the socket and stay queued for a restore.
         const queued = queuedLiveOps(pending);
         if (queued.length > 0) void postOps({ ops: queued, leaving });
       }
       return;
     }
-    if (isJoinedRoom()) {
+    if (buffer || isJoinedRoom()) {
       if (!leaving || pending.length === 0) return;
       const queued = queuedLiveOps(pending);
       if (queued.length > 0) void postOps({ ops: queued, leaving });
@@ -321,7 +376,15 @@ export function connectRoom({ roomId, origin, hooks = {} }: ConnectRoomOptions):
         // carries local marks, and replacing would bin them.
         // Unread ops are dropped here, not merged: one from a newer client must not reach the renderer.
         const remote = parseOps(msg.ops);
-        operations.value = mergeOps({ local: operations.value, remote });
+        if (buffer) {
+          buffer.initialized = true;
+          if (msg.canEdit === false) pending.length = 0;
+          operations.value = resumeOps({ buffer, remote });
+          awaitingInit = false;
+          if (connectTimer) clearTimeout(connectTimer);
+          connectTimer = null;
+          if (ws) drain({ socket: ws });
+        } else operations.value = mergeOps({ local: operations.value, remote });
         syncAgentFixes({ arriving });
         if (arriving) host.capabilities.fx?.arrived({ ops: remote, room: roomId });
         if (msg.createdAt != null) createdAt.value = msg.createdAt;
@@ -344,6 +407,7 @@ export function connectRoom({ roomId, origin, hooks = {} }: ConnectRoomOptions):
         break;
       }
       case 'op':
+        buffer?.known.add(msg.op.id);
         if (applyChange({ type: 'op', op: msg.op }, { origin: 'remote' })) {
           announceAgentFix(msg.op.id);
           host.capabilities.fx?.opReceived({ op: msg.op, room: roomId });
@@ -480,6 +544,7 @@ export function connectRoom({ roomId, origin, hooks = {} }: ConnectRoomOptions):
 
   function connect() {
     if (destroyed) return;
+    awaitingInit = Boolean(buffer);
     const originUrl = new URL(origin);
     const protocol = originUrl.protocol === 'https:' ? 'wss:' : 'ws:';
     const params = new URLSearchParams({
@@ -499,14 +564,16 @@ export function connectRoom({ roomId, origin, hooks = {} }: ConnectRoomOptions):
     // room sat on "connecting" forever and the retry loop below never ran. Closing
     // the stalled socket lands in the same `onclose` path as any other failure.
     connectTimer = setTimeout(() => {
-      if (ws === socket && socket.readyState === WebSocket.CONNECTING) socket.close();
+      if (ws === socket && (socket.readyState === WebSocket.CONNECTING || awaitingInit)) socket.close();
     }, CONNECT_TIMEOUT_MS);
 
     socket.onopen = () => {
       // A replaced socket's late events must not clear the timers or status of its replacement.
       if (ws !== socket) return;
-      if (connectTimer) clearTimeout(connectTimer);
-      connectTimer = null;
+      if (!awaitingInit && connectTimer) {
+        clearTimeout(connectTimer);
+        connectTimer = null;
+      }
       outageAttempts = 0;
       connected.value = true;
       connectionStatus.value = 'connected';
@@ -589,6 +656,7 @@ export function connectRoom({ roomId, origin, hooks = {} }: ConnectRoomOptions):
   function endRoom() {
     if (destroyed || gone) return;
     gone = true;
+    if (buffer) buffer.expired = true;
     pending.length = 0;
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = null;
@@ -610,14 +678,15 @@ export function connectRoom({ roomId, origin, hooks = {} }: ConnectRoomOptions):
   }
   retryConnection.value = retryNow;
 
-  connect();
+  if (buffer?.expired) endRoom();
+  else connect();
 
   const sendMsg = (msg: unknown) => {
     if (gone) return;
     const str = JSON.stringify(msg);
     // While a queue drains, new messages wait behind it so the room applies them in order.
-    if (ws?.readyState === WebSocket.OPEN && pending.length === 0) {
-      ws.send(str);
+    if (!awaitingInit && ws?.readyState === WebSocket.OPEN && pending.length === 0) {
+      sendFrame({ socket: ws, frame: str });
       return;
     }
     pending.push(str);
@@ -654,6 +723,8 @@ export function connectRoom({ roomId, origin, hooks = {} }: ConnectRoomOptions):
   /** The one way out: every timer, listener and hook this connection set. Safe to call twice. */
   function disconnect() {
     if (destroyed) return;
+    // A route unmount still owns its ops. An explicit join may already have replaced them.
+    if (buffer && activeRoomId.peek() === roomId) flushQueue({ leaving: true });
     destroyed = true;
     connectionStatus.value = null;
     // Access is per room: leaving a view-only one must not hold local work read-only.
@@ -683,6 +754,7 @@ export function connectRoom({ roomId, origin, hooks = {} }: ConnectRoomOptions):
       ws.onclose = null;
       ws.onerror = null;
       ws.close();
+      ws = null;
     }
     peers.value = new Map();
   }

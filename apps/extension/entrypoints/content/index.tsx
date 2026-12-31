@@ -11,6 +11,7 @@ import { mountOverlay, OVERLAY_TAG, overlayHost, pageHasMarkLayer } from '../../
 import { listenForFailedRequests, listenForPageErrors } from '../../lib/page-errors';
 import { presenceFx } from '../../lib/presence-fx';
 import { redactDocBox } from '../../lib/redact';
+import { bindReviewPages } from '../../lib/review-pages';
 import { visible } from '../../lib/ui-state';
 import './style.css';
 
@@ -23,19 +24,7 @@ export default defineContentScript({
     // Skip injection where MarkLayer is already on the page, the web app or the widget.
     if (pageHasMarkLayer() || overlayHost()) return;
 
-    initHost({
-      capabilities: {
-        batch: true,
-        capture: shootViewport,
-        drafts: createDraftStore,
-        fx: presenceFx,
-        identity: localIdentity,
-      },
-    });
-
-    provideRedactionBoxes(() => redacts.peek().map((op) => redactDocBox({ op })));
     visible.value = true;
-    restoreDraft();
     listenForPageErrors();
     listenForFailedRequests();
 
@@ -67,13 +56,26 @@ export default defineContentScript({
       anchor: 'html',
       append: 'last',
       onMount(container) {
-        unmount = mountOverlay({ container, app: <App /> });
+        unmount = bindReviewPages(() => mountOverlay({ container, app: <App /> }));
         return container;
       },
       onRemove() {
         unmount?.();
       },
     });
+    // Bind the initial draft to the URL at mount, after the asynchronous shadow root setup.
+    initHost({
+      capabilities: {
+        batch: true,
+        capture: shootViewport,
+        drafts: createDraftStore,
+        fx: presenceFx,
+        identity: localIdentity,
+      },
+    });
+
+    provideRedactionBoxes(() => redacts.peek().map((op) => redactDocBox({ op })));
+    void restoreDraft();
     ui.mount();
   },
 });

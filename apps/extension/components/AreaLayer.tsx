@@ -22,6 +22,7 @@ import { MARKER_LAYER } from '../lib/popover';
 import { color, lineWidth } from '../lib/prefs';
 import { viewportRedactions } from '../lib/redact';
 import { hexToRgba } from '../lib/renderer';
+import { reviewRevision } from '../lib/review-route';
 import { scrollOffset, toClient, toDoc } from '../lib/scroller';
 import { captureTarget, pickElementAtPoint } from '../lib/selector';
 import { fileUrl, uploadFile } from '../lib/share';
@@ -339,6 +340,7 @@ export function AreaLayer() {
     });
     if (!marks.length) return;
     // Shot after the note has closed so none of our UI is in it; it lands on the note once uploaded.
+    const revision = reviewRevision();
     void snapshotArea({
       shoot: shootViewport,
       rect: r,
@@ -346,8 +348,9 @@ export function AreaLayer() {
       viewport: { width: innerWidth, height: innerHeight },
       ops: marks,
       redactions: viewportRedactions,
-      upload: uploadFile,
+      upload: (file) => (reviewRevision() === revision ? uploadFile(file) : Promise.resolve(null)),
     }).then((id) => {
+      if (reviewRevision() !== revision) return;
       if (!id) {
         track('area_shot_failed');
         return toast('Screenshot failed, note saved without an image');

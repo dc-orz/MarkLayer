@@ -129,7 +129,10 @@ export function findQuote({ root, exact, quote }: { root: Node; exact: string; q
 // Keyed like anchor.ts's memo: a found range is reused while it still spans the quote,
 // a miss until the DOM changes or the anchor resolves to another element.
 type QuoteMemo = { range: Range } | { failedGen: number; el: Element };
-const QUOTE_MEMO = new WeakMap<AnchorTarget, QuoteMemo>();
+let QUOTE_MEMO = new WeakMap<AnchorTarget, QuoteMemo>();
+export function clearQuoteCache() {
+  QUOTE_MEMO = new WeakMap();
+}
 
 function cachedQuote({
   target,

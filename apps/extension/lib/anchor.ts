@@ -42,7 +42,10 @@ const TEXT_FALLBACK_SCAN_LIMIT = 1000;
 // the mutation observer bumps the generation, or the lookup moves to another
 // document: the web viewer's frame swaps about:blank for the page unobserved.
 type ResolveMemo = { el: Element; strategy: AnchorStrategy } | { failedGen: number; doc: Document };
-const RESOLVE_MEMO = new WeakMap<AnchorTarget, ResolveMemo>();
+let RESOLVE_MEMO = new WeakMap<AnchorTarget, ResolveMemo>();
+export function clearAnchorCache() {
+  RESOLVE_MEMO = new WeakMap();
+}
 
 // Squared distance from `el`'s current center to the captured center —
 // tiebreaker when text-fingerprint matches multiple nodes.

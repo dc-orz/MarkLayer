@@ -28,6 +28,7 @@ import {
   toggleToolbarMinimized,
   toolbarMinimized,
 } from '../lib/prefs';
+import { reviewRevision } from '../lib/review-route';
 import { joinRoom } from '../lib/room';
 import { getRoomId } from '../lib/room-id';
 import { toast } from '../lib/toasts';
@@ -333,7 +334,9 @@ function JoinRoomRow() {
       return;
     }
     setPending(true);
+    const revision = reviewRevision();
     const joined = await joinRoom({ id });
+    if (reviewRevision() !== revision) return;
     setPending(false);
     if (!joined) {
       toast('Could not reach that room', { type: 'error' });

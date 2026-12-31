@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { useCardHold } from '../lib/card-hold';
 import { geist } from '../lib/geist';
 import { compressImage } from '../lib/image';
+import { reviewRevision } from '../lib/review-route';
 import { Lightbox } from './Lightbox';
 import { Tooltip } from './Tooltip';
 
@@ -95,8 +96,9 @@ export function useAttachments({
    *  none or the upload failed. */
   const late = async (): Promise<string | null> => {
     if (!pending) return null;
+    const revision = reviewRevision();
     const blob = await pending.catch(() => null);
-    return blob ? upload(blob).catch(() => null) : null;
+    return blob && reviewRevision() === revision ? upload(blob).catch(() => null) : null;
   };
 
   /** Pulls image files out of a paste event, so a screenshot on the clipboard attaches the same way a picked file does. */

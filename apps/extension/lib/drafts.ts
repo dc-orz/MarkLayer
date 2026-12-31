@@ -11,24 +11,29 @@ export interface DraftStore {
 }
 
 export interface DraftStoreOptions {
-  /** A function when the key follows the page, so an SPA route saves under its own URL. */
-  key: string | (() => string);
+  /** A store belongs to the page that opened it, even during navigation. */
+  key: string;
   getOps: () => DrawOp[];
   setOps: (ops: DrawOp[]) => void;
   notify?: (message: string) => void;
   debounceMs?: number;
 }
 
+let database: ReturnType<typeof createStore> | undefined;
+
 export function createDraftStore(opts: DraftStoreOptions): DraftStore {
-  const store = createStore('marklayer-drafts', 'drafts');
+  database ??= createStore('marklayer-drafts', 'drafts');
+  const store = database;
   const { key, getOps, setOps, notify, debounceMs = 500 } = opts;
-  const keyNow = () => (typeof key === 'function' ? key() : key);
+  let generation = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   return {
     restore: async () => {
       try {
-        const saved = await get<DrawOp[]>(keyNow(), store);
+        const token = generation;
+        const saved = await get<DrawOp[]>(key, store);
+        if (token !== generation) return;
         if (saved?.length && !getOps().length) {
           setOps(saved);
           notify?.('Draft restored');
@@ -38,20 +43,24 @@ export function createDraftStore(opts: DraftStoreOptions): DraftStore {
       }
     },
     scheduleSave: () => {
+      generation++;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
-        set(keyNow(), getOps(), store).catch(() => {});
+        set(key, getOps(), store).catch(() => {});
       }, debounceMs);
     },
     flush: () => {
       if (!timer) return;
       clearTimeout(timer);
       timer = null;
-      set(keyNow(), getOps(), store).catch(() => {});
+      set(key, getOps(), store).catch(() => {});
     },
     clear: () => {
-      del(keyNow(), store).catch(() => {});
+      generation++;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      del(key, store).catch(() => {});
     },
   };
 }

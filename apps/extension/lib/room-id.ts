@@ -34,9 +34,36 @@ export function canPushSnapshot(): boolean {
   return !joined && connectionStatus.peek() === null;
 }
 
-/** Test-only: room identity is a module singleton, so a spec needs a way back to zero. */
+/** Only the extension parks a canvas between visits to the same route. */
+export interface RoomBuffer {
+  id: string;
+  known: Set<string>;
+  pending: string[];
+  initialized: boolean;
+  expired: boolean;
+}
+
+let buffer: RoomBuffer | undefined;
+
+export function bufferFor(id: string): RoomBuffer {
+  if (buffer?.id !== id) buffer = { id, known: new Set(), pending: [], initialized: false, expired: false };
+  return buffer;
+}
+
+export function roomSnapshot() {
+  return { id: activeRoomId.peek(), mintedId, joined, buffer };
+}
+
+export function restoreRoomIdentity(room: ReturnType<typeof roomSnapshot>) {
+  mintedId = room.mintedId;
+  joined = room.joined;
+  buffer = room.buffer;
+  activeRoomId.value = room.id;
+}
+
 export function resetRoomIdentity() {
   activeRoomId.value = null;
+  buffer = undefined;
   mintedId = null;
   joined = false;
 }

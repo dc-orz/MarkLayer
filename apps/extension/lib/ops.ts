@@ -53,22 +53,58 @@ function flushDraftsOnPagehide() {
 
 /** Only a host that later restores opens a store: writing a draft nothing reads is IndexedDB churn on someone's page. */
 export function openDrafts(create: HostCapabilities['drafts']) {
-  drafts =
+  // location.href may already be the next page when the debounced write is flushed.
+  const store: DraftStore | null =
     create?.({
-      key: () => `ml-draft-${pageUrl()}`,
+      key: `ml-draft-${pageUrl()}`,
       getOps: () => operations.value,
       setOps: (ops) => {
-        operations.value = ops;
+        if (drafts === store) operations.value = ops;
       },
-      notify: (msg) => toast(msg, { duration: 2500 }),
+      notify: (msg) => {
+        if (drafts === store) toast(msg, { duration: 2500 });
+      },
     }) ?? null;
+  drafts = store;
   if (drafts && !draftPagehideInstalled) {
     window.addEventListener('pagehide', flushDraftsOnPagehide);
     draftPagehideInstalled = true;
   }
 }
 
-export const restoreDraft = () => drafts?.restore();
+let restoring = false;
+export async function restoreDraft() {
+  const current = drafts;
+  restoring = true;
+  try {
+    await current?.restore();
+  } finally {
+    if (current === drafts) restoring = false;
+  }
+}
+
+// Switching pages is local. Never broadcast a clear to the previous room.
+export function detachPageOps() {
+  drafts?.flush();
+  drafts = null;
+  const state = { ops: operations.peek(), undo: undoStack.peek(), peerMarks, committedAt, restoring };
+  restoring = false;
+  operations.value = [];
+  undoStack.value = [];
+  peerMarks = new Set();
+  committedAt = new Map();
+  return state;
+}
+export function attachPageOps(state?: ReturnType<typeof detachPageOps>) {
+  openDrafts(host.capabilities.drafts);
+  if (state) {
+    operations.value = state.ops;
+    undoStack.value = state.undo;
+    peerMarks = state.peerMarks;
+    committedAt = state.committedAt;
+  }
+  if (!state || (state.restoring && !state.ops.length)) void restoreDraft();
+}
 
 export const operations = signal<DrawOp[]>([]);
 export const undoStack = signal<(DrawOp | { type: 'clear'; ops: DrawOp[] })[]>([]);
@@ -81,7 +117,7 @@ export type OpChange = Extract<ClientMsg, { type: 'op' | 'update_op' | 'undo' | 
 export const onChange = signal<((change: OpChange) => void) | null>(null);
 
 /** Peers' strokes reach us unsigned (the schema has no author on a mark), which `isUndoable` would read as mine. */
-const peerMarks = new Set<string>();
+let peerMarks = new Set<string>();
 
 function isSigned(op: DrawOp): boolean {
   return 'authorId' in op && Boolean(op.authorId);
@@ -233,7 +269,7 @@ const signedOp = (raw: DrawOp): DrawOp => {
 };
 
 /** When each op landed on the shared batch clock, so ⌘Z can tell a held note from a newer stroke. */
-const committedAt = new Map<string, number>();
+let committedAt = new Map<string, number>();
 
 /** An op the app places itself (the landing's demo marks): in the document, but never counted as somebody annotating. */
 export function placeOp(op: DrawOp): boolean {

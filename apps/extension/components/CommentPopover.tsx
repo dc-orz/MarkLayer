@@ -14,6 +14,7 @@ import { commentCounter, patchOp } from '../lib/ops';
 import { useEdgeClamp } from '../lib/popover';
 import { color, lineWidth } from '../lib/prefs';
 import type { RecorderKind } from '../lib/recorder';
+import { reviewRevision } from '../lib/review-route';
 import { toast } from '../lib/toasts';
 import type { CommentOp } from '../lib/types';
 import { AttachButton, AttachmentThumbs, useAttachments } from './AttachmentPicker';
@@ -114,11 +115,14 @@ function useCommentDraft({ at, capture, push, onClose, media }: DraftProps) {
       // Posting from the first await, not only while an upload drains: the anchor
       // capture is a round trip too, and a second press inside it posted twice.
       posting.value = true;
+      const revision = reviewRevision();
       try {
         const attachments = await picker.settled(ATTACHMENT_WAIT_MS);
+        if (reviewRevision() !== revision) return;
         const id = nanoid();
         const mentioned = mentions();
         const anchors = await capture();
+        if (reviewRevision() !== revision) return;
         const scope = scopeFor({ siteWide: siteWide.value, anchored: Boolean(anchors.target) });
         track('comment_submitted', {
           chars: txt?.length ?? 0,
@@ -131,7 +135,8 @@ function useCommentDraft({ at, capture, push, onClose, media }: DraftProps) {
         });
         // The screenshot uploads after the comment lands: a Post held for it felt broken.
         picker.late().then((shot) => {
-          if (shot) patchOp({ opId: id, patch: { attachments: [...attachments, shot] } });
+          if (shot && reviewRevision() === revision)
+            patchOp({ opId: id, patch: { attachments: [...attachments, shot] } });
         });
         const outcome = push({
           id,
@@ -162,6 +167,7 @@ function useCommentDraft({ at, capture, push, onClose, media }: DraftProps) {
           return;
         }
       } catch (err) {
+        if (reviewRevision() !== revision) return;
         // Stay open on failure: closing (or leaving "Posting…" spinning) strands or discards the draft.
         posting.value = false;
         console.error('Error posting comment:', err);

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
-import type { DrawOp } from '@marklayer/types/ops';
+import type { TextOp } from '@marklayer/types/ops';
 import { ROOM_EXPIRED_CLOSE_CODE } from '@marklayer/types/wire';
 import type { ConnectRoomHooks } from './realtime';
 
@@ -11,14 +11,14 @@ mock.module('idb-keyval', () => ({
   del: async () => {},
 }));
 
-const { onChange, operations } = await import('./ops');
+const { applyChange, onChange, operations } = await import('./ops');
 const { connectionStatus } = await import('./presence');
 const { connectRoom, connected, retryConnection } = await import('./realtime');
 const { canEditFromRoom, forcedReadonly } = await import('./session-rights');
-const { resetRoomIdentity, setAnnotationId } = await import('./room-id');
+const { bufferFor, resetRoomIdentity, setAnnotationId } = await import('./room-id');
 const { toasts } = await import('./toasts');
 
-const op = (id: string): DrawOp => ({
+const op = (id: string): TextOp => ({
   id,
   color: '#000',
   lineWidth: 2,
@@ -83,8 +83,8 @@ const setGlobal = (key: 'WebSocket' | 'fetch', value: unknown) =>
   Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
 
 let teardown: (() => void) | null = null;
-const connect = (hooks?: ConnectRoomHooks) => {
-  teardown = connectRoom({ roomId: 'room-1', origin: 'https://marklayer.app', hooks });
+const connect = (hooks?: ConnectRoomHooks, buffer?: ReturnType<typeof bufferFor>) => {
+  teardown = connectRoom({ roomId: 'room-1', origin: 'https://marklayer.app', hooks, buffer });
   const socket = FakeSocket.instances.at(-1);
   if (!socket) throw new Error('connectRoom opened no socket');
   return socket;
@@ -103,6 +103,7 @@ describe('connectRoom', () => {
     teardown?.();
     teardown = null;
     operations.value = [];
+    resetRoomIdentity();
   });
 
   afterAll(() => {
@@ -153,6 +154,108 @@ describe('connectRoom', () => {
 
     expect(sentOpIds(socket)).toEqual(['A', 'B']);
     expect(operations.value.map((o) => o.id)).toEqual(['R', 'L']);
+  });
+
+  test('returning to a page drops remote deletions but keeps unpublished drafts', () => {
+    const buffer = bufferFor('room-1');
+    operations.value = [op('private')];
+    const first = connect(undefined, buffer);
+    first.open();
+    first.receive({ type: 'init', ops: [op('before')], peers: [] });
+    first.receive({ type: 'op', op: op('later') });
+    applyChange({ type: 'op', op: op('mine') }, { origin: 'local' });
+    teardown?.();
+    const second = connect(undefined, buffer);
+    second.open();
+    second.receive({ type: 'init', ops: [op('new')], peers: [] });
+    expect(operations.peek().map((o) => o.id)).toEqual(['new', 'private']);
+    expect(second.sent).toEqual([]);
+  });
+
+  test('a parked queue replays mutations over init before draining, in wire order', () => {
+    const buffer = bufferFor('room-1');
+    const remote = [op('edit'), op('remove')];
+    const first = connect(undefined, buffer);
+    first.open();
+    first.receive({ type: 'init', ops: remote, peers: [] });
+    teardown?.();
+    connect(undefined, buffer);
+    applyChange({ type: 'update_op', opId: 'edit', patch: { text: 'changed' } }, { origin: 'local' });
+    applyChange({ type: 'undo', opId: 'remove' }, { origin: 'local' });
+    applyChange({ type: 'op', op: op('queued') }, { origin: 'local' });
+    teardown?.();
+    const next = connect(undefined, buffer);
+    next.open();
+    applyChange({ type: 'op', op: op('waiting') }, { origin: 'local' });
+    expect(next.sent).toEqual([]);
+    next.receive({ type: 'init', ops: [...remote, op('peer')], peers: [] });
+    expect(operations.peek()).toEqual([{ ...op('edit'), text: 'changed' }, op('peer'), op('queued'), op('waiting')]);
+    expect(next.sent.map((s) => JSON.parse(s).type)).toEqual(['update_op', 'undo', 'op', 'op']);
+    expect(buffer.pending).toEqual([]);
+    teardown?.();
+    const back = connect(undefined, buffer);
+    back.open();
+    back.receive({ type: 'init', ops: [], peers: [] });
+    expect(operations.peek()).toEqual([]);
+  });
+
+  test('queued clear also clears the fresh snapshot, then replays the next drawing', () => {
+    const buffer = bufferFor('room-1');
+    const socket = connect(undefined, buffer);
+    applyChange({ type: 'clear' }, { origin: 'local' });
+    applyChange({ type: 'op', op: op('after') }, { origin: 'local' });
+    socket.open();
+    socket.receive({ type: 'init', ops: [op('before')], peers: [] });
+    expect(operations.peek()).toEqual([op('after')]);
+    expect(socket.sent.map((s) => JSON.parse(s).type)).toEqual(['clear', 'op']);
+  });
+
+  test('a room made view-only while away never receives the parked destructive queue', () => {
+    const buffer = bufferFor('room-1');
+    const socket = connect(undefined, buffer);
+    applyChange({ type: 'clear' }, { origin: 'local' });
+    socket.open();
+    socket.receive({ type: 'init', ops: [op('before')], peers: [], canEdit: false });
+    expect(socket.sent).toEqual([]);
+    expect(operations.peek()).toEqual([op('before')]);
+  });
+
+  test('parking flushes only live additions and never resends a saved mark deleted while away', async () => {
+    const posts: string[] = [];
+    setGlobal('fetch', async (url: string, init?: RequestInit) => {
+      posts.push(url, String(init?.body));
+      return new Response('{}');
+    });
+    setAnnotationId('room-1');
+    const buffer = bufferFor('room-1');
+    operations.value = [op('private')];
+    connect(undefined, buffer);
+    applyChange({ type: 'op', op: op('new') }, { origin: 'local' });
+    applyChange({ type: 'update_op', opId: 'new', patch: { text: 'latest' } }, { origin: 'local' });
+    teardown?.();
+    expect(posts).toEqual(['https://marklayer.app/api/room-1', JSON.stringify([{ ...op('new'), text: 'latest' }])]);
+    expect(buffer.pending).toHaveLength(2);
+    await Bun.sleep(0);
+    const back = connect(undefined, buffer);
+    back.open();
+    back.receive({ type: 'init', ops: [], peers: [] });
+    expect(operations.peek()).toEqual([op('private')]);
+    expect(back.sent.map((s) => JSON.parse(s).type)).toEqual(['update_op']);
+  });
+
+  test('a successful REST save cannot skip the drawing after a queued clear', async () => {
+    setAnnotationId('room-1');
+    const buffer = bufferFor('room-1');
+    connect(undefined, buffer);
+    applyChange({ type: 'clear' }, { origin: 'local' });
+    applyChange({ type: 'op', op: op('after') }, { origin: 'local' });
+    teardown?.();
+    await Bun.sleep(0);
+    const back = connect(undefined, buffer);
+    back.open();
+    back.receive({ type: 'init', ops: [op('before'), op('after')], peers: [] });
+    expect(operations.peek()).toEqual([op('after')]);
+    expect(back.sent.map((s) => JSON.parse(s).type)).toEqual(['clear', 'op']);
   });
 
   test('a long offline queue drains in slices, in order, without dropping the tail', async () => {

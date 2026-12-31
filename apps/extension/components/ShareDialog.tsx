@@ -7,11 +7,13 @@ import { useState } from 'preact/hooks';
 import { track } from '../lib/analytics';
 import { geist } from '../lib/geist';
 import { glass } from '../lib/glass';
+import { host } from '../lib/host-config';
 import { flushInspectorStack } from '../lib/inspector-stack';
 import { useDismissible } from '../lib/keymap';
 import { operations } from '../lib/ops';
 import { portalContainer } from '../lib/portal';
-import { activeRoomId, canPushSnapshot, getRoomId } from '../lib/room-id';
+import { reviewRevision } from '../lib/review-route';
+import { activeRoomId, bufferFor, canPushSnapshot, getRoomId } from '../lib/room-id';
 import {
   getShareUrl,
   HOW_IT_WORKS_URL,
@@ -86,8 +88,15 @@ export function ShareDialog() {
     // A point-in-time check, not a subscription: depending on the socket's state
     // would re-run this whole effect every time it changed.
     if (ops.length && canPushSnapshot()) {
+      const revision = reviewRevision();
+      // The initial snapshot may finish after leaving. Only update the buffer for this share.
+      const buffer = host.capabilities.drafts ? bufferFor(getRoomId()) : undefined;
       saveAnnotations(ops).then((res) => {
-        if (res.ok) return;
+        if (res.ok) {
+          if (buffer) for (const op of ops) buffer.known.add(op.id);
+          return;
+        }
+        if (reviewRevision() !== revision) return;
         toast(saveFailureMessage(res.reason), { type: 'error' });
       });
     }

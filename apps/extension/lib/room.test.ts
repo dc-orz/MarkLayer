@@ -10,7 +10,18 @@ mock.module('idb-keyval', () => ({
 }));
 
 const { operations } = await import('./ops');
-const { activeRoomId, canPushSnapshot, resetRoomIdentity } = await import('./room-id');
+const {
+  activeRoomId,
+  bufferFor,
+  canPushSnapshot,
+  getRoomId,
+  isJoinedRoom,
+  resetRoomIdentity,
+  restoreRoomIdentity,
+  roomSnapshot,
+  setAnnotationId,
+} = await import('./room-id');
+const { watchReviewRoutes } = await import('./review-route');
 const { getShareUrl } = await import('./share');
 const { joinRoom } = await import('./room');
 
@@ -53,6 +64,53 @@ describe('joinRoom', () => {
     expect(await joinRoom({ id: 'room-ok' })).toBe(true);
     expect(operations.value.map((o) => o.id)).toEqual(['R', 'L']);
     expect(activeRoomId.value).toBe('room-ok');
+  });
+
+  test('a response from a previous visit cannot attach after navigating away and back', async () => {
+    const url = location.href;
+    const stop = watchReviewRoutes(() => {});
+    try {
+      respondWith(() => Response.json({ ops: [op('remote')] }));
+      const joining = joinRoom({ id: 'earlier' });
+      for (const next of ['/another-route', url]) {
+        window.history.replaceState(null, '', next);
+        window.dispatchEvent(new Event('popstate'));
+      }
+      expect(await joining).toBe(false);
+      expect(activeRoomId.peek()).toBeNull();
+      expect(operations.peek()).toEqual([op('L')]);
+    } finally {
+      stop();
+      window.history.replaceState(null, '', url);
+    }
+  });
+
+  test('only the latest requested join may replace the current room', async () => {
+    respondWith(() => Response.json({ ops: [op('old')] }));
+    const old = joinRoom({ id: 'old' });
+    respondWith(() => Response.json({ ops: [op('new')] }));
+    const current = joinRoom({ id: 'new' });
+    expect(await old).toBe(false);
+    expect(await current).toBe(true);
+    expect(operations.peek()).toEqual([op('new'), op('L')]);
+    expect(activeRoomId.peek()).toBe('new');
+  });
+
+  test('restoring a page preserves its room, role and queue even when the same id is used elsewhere', async () => {
+    const id = getRoomId();
+    activeRoomId.value = id;
+    const buffer = bufferFor(id);
+    const saved = roomSnapshot();
+    resetRoomIdentity();
+    setAnnotationId(id);
+    expect(bufferFor(id)).not.toBe(buffer);
+    expect(isJoinedRoom()).toBe(true);
+    resetRoomIdentity();
+    restoreRoomIdentity(saved);
+    expect(bufferFor(id)).toBe(buffer);
+    expect(await joinRoom({ id })).toBe(true);
+    expect(isJoinedRoom()).toBe(false);
+    expect(getRoomId()).toBe(id);
   });
 
   // A typo'd id used to stay as the room identity, so the next share pointed at it

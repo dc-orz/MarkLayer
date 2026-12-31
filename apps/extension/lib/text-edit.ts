@@ -128,9 +128,10 @@ export interface TextEditResult {
   rects: { x: number; y: number; width: number; height: number }[];
 }
 
-let editing = false;
+let cancel: (() => void) | undefined;
 
-export const isTextEditing = () => editing;
+export const isTextEditing = () => Boolean(cancel);
+export const cancelTextEdit = () => cancel?.();
 
 function caretAt({ doc, x, y }: { doc: Document; x: number; y: number }): { node: Node; offset: number } | null {
   const pos = doc.caretPositionFromPoint?.(x, y);
@@ -156,7 +157,7 @@ export function startTextEdit({
   y: number;
   onDone: (result: TextEditResult | null) => void;
 }): boolean {
-  if (editing) return false;
+  if (isTextEditing()) return false;
   const doc = el.ownerDocument;
   const win = doc.defaultView;
   if (!win) return false;
@@ -233,7 +234,7 @@ export function startTextEdit({
       setOrRemove('style', prev.style);
     }
     doc.getSelection()?.removeAllRanges();
-    editing = false;
+    cancel = undefined;
     const diff = save ? diffEdit({ original, edited, preserveNewlines }) : null;
     onDone(diff ? { target: anchorEl, rects, ...diff } : null);
   };
@@ -258,6 +259,6 @@ export function startTextEdit({
   );
   host.addEventListener('blur', onBlur);
   win.addEventListener('click', onClick, true);
-  editing = true;
+  cancel = () => finish(false);
   return true;
 }

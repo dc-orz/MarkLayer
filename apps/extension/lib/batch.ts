@@ -24,7 +24,20 @@ export function shouldHold(op: DrawOp): op is AnnotationOp {
 /** A shared clock for held and committed ops: strokes carry no `ts`, and ms ties are common. */
 let clock = 0;
 export const tick = () => ++clock;
-const heldAt = new Map<string, number>();
+let heldAt = new Map<string, number>();
+
+// Keep the original undo order relative to strokes when returning to a page.
+export function detachHeld() {
+  const state = { ops: heldOps.peek(), heldAt };
+  heldOps.value = [];
+  heldAt = new Map();
+  return state;
+}
+
+export function restoreHeld(state: ReturnType<typeof detachHeld>) {
+  heldAt = state.heldAt;
+  heldOps.value = state.ops;
+}
 
 export function holdOp(op: AnnotationOp) {
   heldAt.set(op.id, tick());

@@ -1,7 +1,10 @@
 import { signal } from '@preact/signals';
 
-/** "This page" as drafts, page errors and saved rooms mean it: the address minus its hash, read when asked so an SPA route counts. */
-export const pageUrl = (href: string = location.href): string => href.split('#')[0] ?? href;
+/** Keep hash-router paths as part of the page. Section links and share fragments stay on the same page. */
+export function pageUrl(href: string = location.href): string {
+  const hash = href.indexOf('#');
+  return hash < 0 || /^#!?\//.test(href.slice(hash)) ? href : href.slice(0, hash);
+}
 
 /**
  * The page an annotation is actually about.

@@ -136,6 +136,21 @@ describe('createDraftStore', () => {
     expect(db.get('ml-draft-test')).toEqual([op('a')]);
   });
 
+  test('clearing a page cancels both an in-flight restore and a debounced save', async () => {
+    db.set('ml-draft-test', [op('old')]);
+    const h = harness();
+    const loading = h.store.restore();
+    h.store.clear();
+    await loading;
+    expect(h.ops).toEqual([]);
+    expect(h.notices).toEqual([]);
+    h.store.scheduleSave();
+    h.store.clear();
+    h.store.flush();
+    await tick(10);
+    expect(db.has('ml-draft-test')).toBe(false);
+  });
+
   test('clears the saved draft', async () => {
     db.set('ml-draft-test', [op('a')]);
     harness().store.clear();
